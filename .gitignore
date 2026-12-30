@@ -1,0 +1,7 @@
+dist/
+build/
+*.idsig
+*.keystore
+*.exe
+*.apk
+*.so
