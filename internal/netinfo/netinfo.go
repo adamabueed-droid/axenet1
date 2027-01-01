@@ -12,10 +12,69 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"axenet/internal/model"
 )
+
+var (
+	overrideMu     sync.RWMutex
+	nativeOverride *model.NetworkInfo
+)
+
+// SetNativeOverride stores live network details pushed from a native wrapper (e.g., Android ConnectivityManager).
+func SetNativeOverride(info model.NetworkInfo) {
+	info.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	if info.Source == "" {
+		info.Source = "android-native"
+	}
+	cp := info
+	overrideMu.Lock()
+	nativeOverride = &cp
+	overrideMu.Unlock()
+
+	if len(info.DNSServers) > 0 {
+		ApplyNativeDNS(info.DNSServers)
+	}
+}
+
+// ApplyNativeDNS configures Go's pure-Go resolver with the phone's real DNS servers (plus safe fallbacks).
+func ApplyNativeDNS(servers []string) {
+	var clean []string
+	seen := map[string]bool{}
+	for _, s := range servers {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		if net.ParseIP(s) == nil {
+			continue
+		}
+		seen[s] = true
+		if strings.Contains(s, ":") {
+			clean = append(clean, "["+s+"]:53")
+		} else {
+			clean = append(clean, s+":53")
+		}
+	}
+	clean = append(clean, "1.1.1.1:53", "8.8.8.8:53")
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 2500 * time.Millisecond}
+			var lastErr error
+			for _, addr := range clean {
+				conn, err := d.DialContext(ctx, "udp", addr)
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		},
+	}
+}
 
 var virtualHints = []string{
 	"docker", "veth", "virbr", "br-", "tun", "tap", "wg", "wireguard",
@@ -77,8 +136,10 @@ func Collect(ctx context.Context, fetchPublic bool) model.NetworkInfo {
 					ai.CIDRs = append(ai.CIDRs, ipNet.String())
 					if ip4 := ipNet.IP.To4(); ip4 != nil {
 						ai.IPv4 = append(ai.IPv4, ip4.String())
+						if !ai.IsLoop && ai.IsUp && !ai.IsVirtual && info.LocalIP == "" {
+							info.LocalIP = ip4.String()
+						}
 						if info.Subnet == "" && !ai.IsLoop && ai.IsUp && !ai.IsVirtual {
-							info.Subnet = ipNet.Mask.String()
 							ones, bits := ipNet.Mask.Size()
 							if bits > 0 {
 								network := ip4.Mask(ipNet.Mask)
@@ -104,18 +165,20 @@ func Collect(ctx context.Context, fetchPublic bool) model.NetworkInfo {
 		return info.Adapters[i].Name < info.Adapters[j].Name
 	})
 
-	// Fallback subnet if only virtual/other non-loopback exists.
-	if info.Subnet == "" {
+	// Fallback subnet/localIP if only virtual/other non-loopback exists.
+	if info.Subnet == "" || info.LocalIP == "" {
 		for _, a := range info.Adapters {
 			if a.IsUp && !a.IsLoop && len(a.CIDRs) > 0 {
-				for _, c := range a.CIDRs {
-					if !strings.Contains(c, ":") {
-						info.Subnet = c
-						break
-					}
+				if info.LocalIP == "" && len(a.IPv4) > 0 {
+					info.LocalIP = a.IPv4[0]
 				}
-				if info.Subnet != "" {
-					break
+				if info.Subnet == "" {
+					for _, c := range a.CIDRs {
+						if !strings.Contains(c, ":") {
+							info.Subnet = c
+							break
+						}
+					}
 				}
 			}
 		}
@@ -128,14 +191,66 @@ func Collect(ctx context.Context, fetchPublic bool) model.NetworkInfo {
 		parseUnixNetInfo(ctx, &info)
 	}
 
+	// Merge live native Android ConnectivityManager data when present.
+	overrideMu.RLock()
+	ov := nativeOverride
+	overrideMu.RUnlock()
+	if ov != nil {
+		info.Source = ov.Source
+		if ov.Hostname != "" {
+			info.Hostname = ov.Hostname
+		}
+		if ov.LocalIP != "" {
+			info.LocalIP = ov.LocalIP
+		}
+		if ov.ConnectionType != "" {
+			info.ConnectionType = ov.ConnectionType
+		}
+		if ov.WifiSSID != "" {
+			info.WifiSSID = ov.WifiSSID
+		}
+		if ov.WifiRSSI != 0 {
+			info.WifiRSSI = ov.WifiRSSI
+		}
+		if ov.WifiLinkMbps != 0 {
+			info.WifiLinkMbps = ov.WifiLinkMbps
+		}
+		if ov.Gateway != "" {
+			info.Gateway = ov.Gateway
+		}
+		if ov.Subnet != "" {
+			info.Subnet = ov.Subnet
+		}
+		if ov.DHCPServer != "" {
+			info.DHCPServer = ov.DHCPServer
+		}
+		if len(ov.DNSServers) > 0 {
+			info.DNSServers = ov.DNSServers
+		}
+		if len(ov.Adapters) > 0 {
+			info.Adapters = ov.Adapters
+		}
+		if ov.PublicIP != "" && !strings.EqualFold(ov.PublicIP, "Unavailable") {
+			info.PublicIP = ov.PublicIP
+			if ov.PublicISP != "" {
+				info.PublicISP = ov.PublicISP
+			}
+			if ov.PublicLoc != "" {
+				info.PublicLoc = ov.PublicLoc
+			}
+		}
+		// Remove stale SELinux warnings once native Android data fills in the values.
+		info.Warnings = nil
+	}
+
 	if len(info.DNSServers) == 0 {
 		info.Warnings = append(info.Warnings, "No system DNS servers detected; using fallback resolver hints where needed.")
 	}
 
-	if fetchPublic {
+	if fetchPublic && (info.PublicIP == "" || strings.EqualFold(info.PublicIP, "Unavailable")) {
 		pubIP, isp, loc, err := lookupPublicIP(ctx)
 		if err != nil {
-			info.PublicIP = "Unavailable (offline/blocked)"
+			info.PublicIP = "Unavailable"
 			info.Warnings = append(info.Warnings, fmt.Sprintf("Public IP lookup unavailable: %v", err))
 		} else {
 			info.PublicIP = pubIP

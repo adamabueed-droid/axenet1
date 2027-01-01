@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"embed"
 	"flag"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -39,8 +42,9 @@ func main() {
 		bindHost = "0.0.0.0"
 	}
 
-	// Ensure Go has a working DNS fallback on environments without /etc/resolv.conf (e.g., Android).
+	// Ensure Go has a working DNS fallback and root CA certs on environments without /etc/resolv.conf (e.g., Android).
 	configureDNSFallback()
+	configureAndroidTLS()
 
 	webSub, err := fs.Sub(embeddedWeb, "web")
 	if err != nil {
@@ -90,7 +94,7 @@ func main() {
 	}
 
 	fmt.Println("=======================================================")
-	fmt.Println("  AXENET — Network Diagnostics & Intelligence (v1.1)")
+	fmt.Println("  AXENET — Network Diagnostics & Intelligence (v1.2)")
 	fmt.Println("  Discover. Diagnose. Resolve.")
 	fmt.Println("-------------------------------------------------------")
 	fmt.Printf("  UI & API   : %s\n", url)
@@ -133,16 +137,46 @@ func configureDNSFallback() {
 	if _, err := os.Stat("/etc/resolv.conf"); err == nil {
 		return
 	}
-	net.DefaultResolver = &net.Resolver{
-		PreferGo: true,
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			d := net.Dialer{Timeout: 3 * time.Second}
-			conn, err := d.DialContext(ctx, "udp", "1.1.1.1:53")
-			if err != nil {
-				return d.DialContext(ctx, "udp", "8.8.8.8:53")
+	netinfo.ApplyNativeDNS(nil)
+}
+
+func configureAndroidTLS() {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	certDirs := []string{
+		"/apex/com.android.conscrypt/cacerts",
+		"/system/etc/security/cacerts",
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	loaded := 0
+	for _, dir := range certDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
 			}
-			return conn, nil
-		},
+			b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				continue
+			}
+			if pool.AppendCertsFromPEM(b) {
+				loaded++
+			}
+		}
+	}
+	if loaded > 0 {
+		if tr, ok := http.DefaultTransport.(*http.Transport); ok {
+			cloned := tr.Clone()
+			cloned.TLSClientConfig = &tls.Config{RootCAs: pool}
+			http.DefaultTransport = cloned
+		}
 	}
 }
 

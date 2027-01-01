@@ -33,17 +33,23 @@ type AdapterInfo struct {
 
 // NetworkInfo aggregates local network configuration and public IP info.
 type NetworkInfo struct {
-	Timestamp  string        `json:"timestamp"`
-	Hostname   string        `json:"hostname"`
-	Gateway    string        `json:"gateway"`
-	Subnet     string        `json:"subnet"`
-	DHCPServer string        `json:"dhcp_server"`
-	DNSServers []string      `json:"dns_servers"`
-	PublicIP   string        `json:"public_ip"`
-	PublicISP  string        `json:"public_isp,omitempty"`
-	PublicLoc  string        `json:"public_location,omitempty"`
-	Adapters   []AdapterInfo `json:"adapters"`
-	Warnings   []string      `json:"warnings,omitempty"`
+	Timestamp      string        `json:"timestamp"`
+	Hostname       string        `json:"hostname"`
+	LocalIP        string        `json:"local_ip,omitempty"`
+	ConnectionType string        `json:"connection_type,omitempty"`
+	WifiSSID       string        `json:"wifi_ssid,omitempty"`
+	WifiRSSI       int           `json:"wifi_rssi,omitempty"`
+	WifiLinkMbps   int           `json:"wifi_link_mbps,omitempty"`
+	Gateway        string        `json:"gateway"`
+	Subnet         string        `json:"subnet"`
+	DHCPServer     string        `json:"dhcp_server"`
+	DNSServers     []string      `json:"dns_servers"`
+	PublicIP       string        `json:"public_ip"`
+	PublicISP      string        `json:"public_isp,omitempty"`
+	PublicLoc      string        `json:"public_location,omitempty"`
+	Adapters       []AdapterInfo `json:"adapters"`
+	Source         string        `json:"source,omitempty"`
+	Warnings       []string      `json:"warnings,omitempty"`
 }
 
 // DiscoveredDevice represents a host found on the local subnet.

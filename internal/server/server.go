@@ -53,6 +53,7 @@ func (s *Server) Handler() http.Handler {
 	// Health & platform info
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/platform", s.handlePlatform)
+	mux.HandleFunc("/api/platform/android-netinfo", s.handleAndroidNetInfo)
 
 	// 1. Network Information
 	mux.HandleFunc("/api/netinfo", s.handleNetInfo)
@@ -131,7 +132,7 @@ func (s *Server) platformInfo() model.PlatformInfo {
 	host, _ := os.Hostname()
 	return model.PlatformInfo{
 		AppName:    "AXENET Network Toolkit",
-		Version:    "1.1.0",
+		Version:    "1.2.0",
 		Tagline:    "Discover. Diagnose. Resolve.",
 		OS:         runtime.GOOS,
 		Arch:       runtime.GOARCH,
@@ -144,7 +145,7 @@ func (s *Server) platformInfo() model.PlatformInfo {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "app": "axenet", "version": "1.1.0"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "app": "axenet", "version": "1.2.0"})
 }
 
 func (s *Server) handlePlatform(w http.ResponseWriter, r *http.Request) {
@@ -154,6 +155,27 @@ func (s *Server) handlePlatform(w http.ResponseWriter, r *http.Request) {
 		"default_cidr": netinfo.PrimaryCIDR(ni),
 		"gateway":      ni.Gateway,
 	})
+}
+
+func (s *Server) handleAndroidNetInfo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var ni model.NetworkInfo
+	if err := json.NewDecoder(r.Body).Decode(&ni); err != nil {
+		writeErr(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	netinfo.SetNativeOverride(ni)
+	cidr := netinfo.PrimaryCIDR(netinfo.Collect(r.Context(), false))
+	snap := s.Monitor.Snapshot()
+	if !snap.Running && cidr != "" && (snap.CycleCount == 0 || snap.Config.CIDR == "" || snap.Config.CIDR == "192.168.1.0/24") {
+		cfg := snap.Config
+		cfg.CIDR = cidr
+		s.Monitor.UpdateConfig(cfg)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "primary_cidr": cidr})
 }
 
 func (s *Server) handleNetInfo(w http.ResponseWriter, r *http.Request) {

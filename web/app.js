@@ -350,16 +350,36 @@
       $("ov-subnet").textContent = i.subnet || data.primary_cidr || "—";
       $("ov-public-ip").textContent = i.public_ip || "—";
       $("ov-isp").textContent = [i.public_isp, i.public_location].filter(Boolean).join(" · ") || "External lookup";
+      const localIP = i.local_ip || (i.adapters || []).find((a) => a.is_up && !a.is_loopback && (a.ipv4 || []).length)?.ipv4?.[0] || "—";
+      if ($("ov-local-ip")) $("ov-local-ip").textContent = localIP;
+      const connParts = [];
+      if (i.connection_type) connParts.push(i.connection_type);
+      if (i.wifi_ssid) connParts.push(i.wifi_ssid);
+      if (i.wifi_rssi) connParts.push(`${i.wifi_rssi} dBm`);
+      if (i.wifi_link_mbps) connParts.push(`${i.wifi_link_mbps} Mbps`);
+      if ($("ov-conn-type")) $("ov-conn-type").textContent = connParts.join(" · ") || i.hostname || "Local network";
 
-      $("ni-kpis").innerHTML = [
+      // Update default scan/monitor CIDR inputs if still showing placeholder default
+      if (data.primary_cidr && ($("scan-cidr").value === "" || $("scan-cidr").value === "192.168.1.0/24")) {
+        state.defaultCIDR = data.primary_cidr;
+        $("scan-cidr").value = data.primary_cidr;
+        if ($("mon-cidr").value === "" || $("mon-cidr").value === "192.168.1.0/24") {
+          $("mon-cidr").value = data.primary_cidr;
+        }
+      }
+
+      const niCards = [
+        ["Connection", connParts.join(" · ") || "Active"],
+        ["Local IP", localIP],
         ["Hostname", i.hostname || "—"],
         ["Gateway", i.gateway || "None"],
         ["Subnet", i.subnet || "—"],
         ["DHCP Server", i.dhcp_server || "—"],
         ["DNS Servers", (i.dns_servers || []).join(", ") || "None"],
         ["Public IP", i.public_ip || "—"],
-      ]
-        .map(([l, v]) => `<div class="kpi"><div class="kpi-label">${esc(l)}</div><div class="kpi-val" style="font-size:15px;word-break:break-all">${esc(v)}</div></div>`)
+      ];
+      $("ni-kpis").innerHTML = niCards
+        .map(([l, v]) => `<div class="kpi"><div class="kpi-label">${esc(l)}</div><div class="kpi-val" style="font-size:15px">${esc(v)}</div></div>`)
         .join("");
 
       const ab = $("ni-adapters-body");
